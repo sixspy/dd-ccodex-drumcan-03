@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from drumcan.services.decode_svc import judge
-from drumcan.services.guard_svc import bump_retry, commit_folio
+from drumcan.services.guard_svc import EsiRefusal, bump_retry, commit_folio
 from drumcan.services.scrap_svc import write_scrap
 
 
@@ -55,7 +55,27 @@ def ingest(conn, body: dict, operator_name: str, persist: bool) -> dict:
             "scrap_id": scrap_id,
             "report": _slim(report, False),
         }
-    folio_id = commit_folio(conn, report, operator_name)
+    try:
+        folio_id = commit_folio(conn, report, operator_name)
+    except EsiRefusal as refusal:
+        # 乙路径：写入口最后一道闸拦下故障帧，补可读拒写原因后整笔进废帧匣。
+        # 此刻正式册尚未开出任何册页（事务未开启），正式册保持零增。
+        existing = {item.get("code") for item in report.get("reasons") or []}
+        if refusal.code not in existing:
+            report.setdefault("reasons", []).append(refusal.reason)
+        report["disposition"] = "scrap"
+        report["clean"] = False
+        scrap_id = write_scrap(conn, report, operator_name)
+        return {
+            "ok": True,
+            "disposition": "scrap",
+            "would": "scrap",
+            "persisted": True,
+            "folio_id": None,
+            "scrap_id": scrap_id,
+            "guarded": "esi",
+            "report": _slim(report, False),
+        }
     return {
         "ok": True,
         "disposition": "folio",

@@ -5,11 +5,36 @@ from __future__ import annotations
 import json
 import time
 
+from drumcan.canfd.reasons import pack
 from drumcan.services.clock_svc import peek_next
+
+
+class EsiRefusal(RuntimeError):
+    """错误指示置位的帧在正式册写入口被拒，必须改道废帧匣留档。"""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+        self.reason = pack(code)
 
 
 def wall_now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def assert_folio_admissible(report: dict) -> None:
+    """正式册写入口的最后一道 ESI 闸。
+
+    上游 judge 已把错误被动帧判成废帧；这里再独立核验一次，保证即便判定链
+    被绕过或漏判，挂着错误指示牌的帧也绝不可能在正式册开出册页。
+    口径取乙路径：拒写并退回废帧匣，任何确认动作都不得把故障帧升为正式。
+    """
+    esi_view = report.get("esi") or {}
+    bit = esi_view.get("bit")
+    if bit == 1:
+        raise EsiRefusal("esi_passive")
+    if bit is None:
+        raise EsiRefusal("esi_range")
 
 
 def verify_pair(conn, folio_id: int) -> bool:
@@ -31,6 +56,7 @@ def verify_pair(conn, folio_id: int) -> bool:
 
 
 def commit_folio(conn, report: dict, operator_name: str) -> int:
+    assert_folio_admissible(report)
     ms = peek_next(conn)
     wall = wall_now()
     wire = report.get("wire") or {}
